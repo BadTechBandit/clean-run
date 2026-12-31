@@ -68,9 +68,10 @@ def launcher_bytes(python_exe=None, script_path=None):
     if sys.platform == "win32":
         return (
             "@echo off\r\n"
-            "setlocal\r\n"
+            "setlocal DisableDelayedExpansion\r\n"
             "set PYTHONUTF8=1\r\n"
-            f"{_win_batch_quote(exe)} -IB {_win_batch_quote(script)} %*\r\n"
+            # Parse exit on the same line. Uninstall removes this batch file.
+            f"{_win_batch_quote(exe)} -IB {_win_batch_quote(script)} %* & exit /b\r\n"
         ).encode("utf-8")
     command = shlex.join([exe, "-IB", script])
     return f'#!/bin/sh\nexec {command} "$@"\n'.encode("utf-8")
