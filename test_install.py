@@ -145,7 +145,7 @@ class InstallTests(unittest.TestCase):
             text = raw.decode("utf-8")
             self.assertTrue(text.startswith("@echo off\r\n"))
             self.assertIn("set PYTHONUTF8=1\r\n", text)
-            self.assertIn('"C:\\Fixtures\\100%% Clean\'s\\.local\\share\\clean-run\\clean" %* & exit /b\r\n', text)
+            self.assertIn('"C:\\Fixtures\\100%% Clean\'s\\.local\\share\\clean-run\\clean" %*\r\n', text)
             self.assertEqual(self.mod.format_command(r"C:\Fixtures\Clean's test\.local\bin\clean-run.cmd"),
                              r'"C:\Fixtures\Clean' + "'" + r's test\.local\bin\clean-run.cmd"')
             with self.assertRaises(RuntimeError):

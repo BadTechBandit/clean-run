@@ -105,7 +105,10 @@ class FullInstall(unittest.TestCase):
                                         capture_output=True, cwd=work, check=True)
                 self.assertEqual(answer.stdout.decode("utf-8"), text + "\n")
                 uninstall_cmd = f'cmd /d /c ""{cli}" uninstall"' if sys.platform == "win32" else [str(cli), "uninstall"]
-                subprocess.run(uninstall_cmd, check=True)
+                invalid = uninstall_cmd.replace('uninstall"', 'uninstall extra"') if sys.platform == "win32" else [*uninstall_cmd, "extra"]
+                self.assertEqual(subprocess.run(invalid, capture_output=True).returncode, 2)
+                removed = subprocess.run(uninstall_cmd, capture_output=True)
+                self.assertEqual((removed.returncode, removed.stderr), (0, b""))
                 self.assertFalse(skill.exists())
                 self.assertFalse(cli.exists())
                 self.assertTrue(fake.exists())
