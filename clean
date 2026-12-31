@@ -1,13 +1,11 @@
-#!/usr/bin/env -S python3 -IB
+#!/usr/bin/env python3
 """Get a second opinion from a fresh, text-only model session."""
 import argparse
 from contextlib import ExitStack, contextmanager
-import json
 from pathlib import Path
 import signal
 import subprocess
 import sys
-import tempfile
 
 ROOT = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
@@ -15,14 +13,17 @@ sys.path.insert(0, str(ROOT))
 import providers as p
 import install
 
-TARGETS = {"astra": "codex", "opus": "claude", "sonnet": "claude", "haiku": "claude", "neon": "agy"}
+TARGETS = p.TARGETS
 
 
 def select(name, experimental):
+    if experimental:
+        p.require(name in ("neon", "all"), "Use --experimental-neon with neon or all.")
+        p.require(sys.platform == "darwin", "Experimental Neon is only supported on macOS.")
+        return ["neon"] if name == "neon" else ["astra", "neon", "opus"]
+    p.require(name != "neon", "Neon requires --experimental-neon.")
     if name == "all":
-        return ["astra", "neon", "opus"] if experimental else ["astra", "opus"]
-    p.require(name != "neon" or experimental, "Neon requires --experimental-neon.")
-    p.require(not experimental or name == "neon", "Use --experimental-neon with neon or all.")
+        return ["astra", "opus"]
     return ["opus" if name == "claude" else name]
 
 
@@ -31,7 +32,7 @@ def dispatch(names, prompt, prepare):
     with ExitStack() as stack:
         sessions = []
         for name in names:
-            cwd = stack.enter_context(tempfile.TemporaryDirectory(prefix="clean-run-", dir="/private/tmp"))
+            cwd = stack.enter_context(p.fresh_dir("clean-run-"))
             sessions.append(stack.enter_context(prepare(name, Path(cwd))))
         for name, ask in zip(names, sessions):
             result = ask(prompt)
@@ -40,31 +41,42 @@ def dispatch(names, prompt, prepare):
 
 
 def doctor():
+    info = p.platform_info()
+    p.require(info["supported"], f"Unsupported platform: {info['label']}.")
+    status = "tested" if info["verified"] else "untested - isolation unverified on this OS"
+    print(f"Platform: {info['label']} ({status})")
     tools = install.doctor()["tools"]
     ready = []
     for key, tool in tools.items():
+        if key == "agy" and not info["neon_supported"]:
+            print("agy unsupported on this OS (experimental Neon is macOS only).")
+            continue
         try:
             p.checked(key, tool)
         except (RuntimeError, OSError, subprocess.TimeoutExpired):
             print(f"{key} unavailable. Check the tested version and reinstall.")
         else:
             ready.append(key)
-            print(f"{key} {tool['version']} runtime found" + (" (experimental)" if key == "agy" else ""))
+            suffix = (" (experimental)" if key == "agy" else "") + ("" if info["verified"] else " (untested platform)")
+            print(f"{key} {tool['version']} runtime found{suffix}")
     p.require(ready, "No supported runtime. Check versions and reinstall.")
 
     @contextmanager
     def fake(name, cwd):
         p.require(not list(cwd.iterdir()), "Test folder was not empty.")
-        yield lambda data: p.run([sys.executable, "-I", "-c",
-                                  "import sys;sys.stdout.write(sys.stdin.read())"],
-                                 cwd, {"PATH": "/usr/bin:/bin"}, data)
+        yield lambda data: p.run(
+            [sys.executable, "-I", "-X", "utf8", "-c",
+             "import sys;sys.stdout.buffer.write(sys.stdin.buffer.read())"],
+            cwd, p.minimal_python_env(), data,
+        )
 
-    marker = "literal @file $name\n'quoted' Δ"
+    marker = "literal @file $name\n'quoted' Δ\r\nthird line"
     p.require(list(dispatch(["offline"], marker, fake)) == [("offline", marker)], "Text round trip failed.")
     print("Offline prompt check passed. No provider request sent.")
 
 
 def main():
+    install.configure_stdio()
     parser = argparse.ArgumentParser(prog="clean-run", description=__doc__)
     parser.add_argument("target", choices=[*TARGETS, "claude", "all", "doctor", "uninstall"])
     parser.add_argument("text", nargs="?", help="prefer stdin for sensitive or multiline input")
@@ -76,21 +88,30 @@ def main():
             parser.error("Maintenance commands take no additional arguments.")
         return doctor() if args.target == "doctor" else install.uninstall()
 
+    info = p.platform_info()
+    p.require(info["supported"], f"Unsupported platform: {info['label']}.")
     names = select(args.target, args.experimental_neon)
     if args.text is None and sys.stdin.isatty():
-        print("Enter the prompt and press Ctrl-D on a new line.", file=sys.stderr)
+        eof = "Ctrl-Z then Enter" if sys.platform == "win32" else "Ctrl-D"
+        print(f"Enter the prompt and press {eof} on a new line.", file=sys.stderr)
     prompt = args.text if args.text is not None else sys.stdin.buffer.read().decode("utf-8")
     p.require(prompt.strip(), "Provide a nonempty prompt on stdin.")
+    for name in names:
+        p.validate_request(name, args.effort, prompt)
+    needed = list(dict.fromkeys(TARGETS[name] for name in names))
     if (ROOT / "manifest.json").exists():
         manifest = install.load_manifest()
         install.verify(manifest)
         tools = manifest["tools"]
+        for key in needed:
+            p.checked(key, tools.get(key))
     else:
-        tools = p.discover()
-    for name in names:
-        p.validate_request(name, args.effort, prompt)
-        key = TARGETS[name]
-        p.checked(key, tools.get(key))
+        tools = p.discover(needed)
+        for key in needed:
+            p.require(tools.get(key, {}).get("supported"), f"Missing or untested {key}. Check versions.")
+    if not info["verified"]:
+        print(f"Untested platform ({info['label']}): local isolation has not been wire-verified on this OS.",
+              file=sys.stderr)
     if "neon" in names:
         print("Experimental Neon: tool descriptions and session artifacts may remain.", file=sys.stderr)
     if any(TARGETS[n] == "claude" for n in names):
@@ -120,9 +141,9 @@ def interrupted(signum, frame):
 
 
 if __name__ == "__main__":
-    signal.signal(signal.SIGALRM, interrupted)
-    signal.signal(signal.SIGTERM, interrupted)
-    signal.alarm(600)
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, interrupted)
+    p.set_deadline(600)
     try:
         main()
     except RuntimeError as exc:
@@ -131,3 +152,5 @@ if __name__ == "__main__":
         sys.exit("Clean Run stopped: timeout or interruption.")
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
         sys.exit(f"Clean Run stopped: {type(exc).__name__}. Check permissions, installation and provider versions.")
+    finally:
+        p.set_deadline(None)

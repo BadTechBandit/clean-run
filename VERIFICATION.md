@@ -1,6 +1,14 @@
 # Verification
 
-Run `python3 -IB -m unittest discover -v` on Apple silicon macOS. The tests use synthetic homes and mock provider protocols. They require no subscription, network access or changes to your account.
+Run `python3 -IB -m unittest discover -v` with Python 3.11 or newer. The tests use temporary homes and mock provider protocols. They require no subscription or model calls.
+
+## v1.1 compatibility
+
+One package contains the installer, provider adapters and skill. A caller can start a local command even if its own model is unavailable as a target. The installer checks the exact target CLI versions. The experimental Neon target requires the macOS sandbox.
+
+- [Portability checks](https://github.com/BadTechBandit/clean-run/actions/workflows/portability.yml) exercise the offline suite on standard runners. An offline pass cannot establish live authentication or prove what reaches a provider.
+- The upgrade check starts with the public v1.0.0 archive in a temporary home. An injected write failure tests restoration of the old files and modes. A second attempt tests upgrade, repeat install, offline diagnostics and removal. The test compares existing rules, memory, settings and project files before and after.
+- The request inspections below apply to the tested Apple silicon setup. Treat Intel macOS, Linux and Windows as experimental until independent checks confirm their live behavior.
 
 ## Evidence for v1.0
 
@@ -17,4 +25,4 @@ Run `python3 -IB -m unittest discover -v` on Apple silicon macOS. The tests use 
 3. Confirm that missing quota information, rejected authentication, blocked tools and failed isolation never produce a successful answer. Run an authorized, harmless subscription check separately.
 4. Test installation and a fresh caller in a disposable environment. Verify skill discovery and that only designated text reaches the target. Record versions and limitations before adding them to the compatibility list.
 
-For maintainers, `python3 -IB build_release.py v1.0.0 HEAD /path/to/new-directory` packages only the runtime files in the selected commit. Publish the archive and checksum with the matching tag.
+For maintainers, `python3 -IB build_release.py v1.1.0 HEAD /path/to/new-directory` packages only the runtime files in the selected commit. Publish the archive and checksum with the matching tag.

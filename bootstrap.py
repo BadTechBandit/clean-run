@@ -109,9 +109,10 @@ def main(argv=None):
         if args.check:
             return
         subprocess.run(cmd, cwd=stage, check=True)
+    # Test the installed copy after staging is gone, without requiring a shell.
+    installed = Path.home() / ".local/share/clean-run/clean"
     with tempfile.TemporaryDirectory(prefix="clean-doctor-") as work:
-        subprocess.run([str(Path.home() / ".local/bin/clean-run"), "doctor"],
-                       cwd=work, check=True)
+        subprocess.run([sys.executable, "-IB", str(installed), "doctor"], cwd=work, check=True)
 
 
 if __name__ == "__main__":

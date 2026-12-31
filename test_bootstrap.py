@@ -52,6 +52,7 @@ class Release(unittest.TestCase):
             self.assertTrue(check)
             self.assertTrue(Path(cwd).is_dir())
             if cmd[-1] == "doctor":
+                self.assertEqual(Path(cmd[-2]), Path.home() / ".local/share/clean-run/clean")
                 self.assertFalse(calls[0][1].exists())
             else:
                 self.assertEqual({p.name for p in cwd.iterdir()}, b.FILES)
@@ -69,7 +70,8 @@ class Release(unittest.TestCase):
             self.fixture(package())
             b.main(args)
             self.assertEqual(self.fetch.call_args_list[0].args, (f"{b.API}/releases/tags/{TAG}",))
-            self.assertEqual(target.stat().st_mode & 0o777, 0o700)
+            if sys.platform != "win32":
+                self.assertEqual(target.stat().st_mode & 0o777, 0o700)
             self.assertEqual({p.name for p in target.iterdir()}, b.FILES)
             self.fixture(package())
             with self.assertRaises(FileExistsError):
