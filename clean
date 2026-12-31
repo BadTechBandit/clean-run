@@ -1,0 +1,133 @@
+#!/usr/bin/env -S python3 -IB
+"""Get a second opinion from a fresh, text-only model session."""
+import argparse
+from contextlib import ExitStack, contextmanager
+import json
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parent
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT))
+import providers as p
+import install
+
+TARGETS = {"astra": "codex", "opus": "claude", "sonnet": "claude", "haiku": "claude", "neon": "agy"}
+
+
+def select(name, experimental):
+    if name == "all":
+        return ["astra", "neon", "opus"] if experimental else ["astra", "opus"]
+    p.require(name != "neon" or experimental, "Neon requires --experimental-neon.")
+    p.require(not experimental or name == "neon", "Use --experimental-neon with neon or all.")
+    return ["opus" if name == "claude" else name]
+
+
+def dispatch(names, prompt, prepare):
+    """No prompt is sent until every requested session has passed preflight."""
+    with ExitStack() as stack:
+        sessions = []
+        for name in names:
+            cwd = stack.enter_context(tempfile.TemporaryDirectory(prefix="clean-run-", dir="/private/tmp"))
+            sessions.append(stack.enter_context(prepare(name, Path(cwd))))
+        for name, ask in zip(names, sessions):
+            result = ask(prompt)
+            p.require(isinstance(result, str) and result.strip(), f"No answer from {name}.")
+            yield name, result
+
+
+def doctor():
+    tools = install.doctor()["tools"]
+    ready = []
+    for key, tool in tools.items():
+        try:
+            p.checked(key, tool)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired):
+            print(f"{key} unavailable. Check the tested version and reinstall.")
+        else:
+            ready.append(key)
+            print(f"{key} {tool['version']} runtime found" + (" (experimental)" if key == "agy" else ""))
+    p.require(ready, "No supported runtime. Check versions and reinstall.")
+
+    @contextmanager
+    def fake(name, cwd):
+        p.require(not list(cwd.iterdir()), "Test folder was not empty.")
+        yield lambda data: p.run([sys.executable, "-I", "-c",
+                                  "import sys;sys.stdout.write(sys.stdin.read())"],
+                                 cwd, {"PATH": "/usr/bin:/bin"}, data)
+
+    marker = "literal @file $name\n'quoted' Δ"
+    p.require(list(dispatch(["offline"], marker, fake)) == [("offline", marker)], "Text round trip failed.")
+    print("Offline prompt check passed. No provider request sent.")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="clean-run", description=__doc__)
+    parser.add_argument("target", choices=[*TARGETS, "claude", "all", "doctor", "uninstall"])
+    parser.add_argument("text", nargs="?", help="prefer stdin for sensitive or multiline input")
+    parser.add_argument("--experimental-neon", action="store_true", help="opt into Neon with neon or all")
+    parser.add_argument("--effort", choices=["low", "medium", "high", "xhigh"])
+    args = parser.parse_intermixed_args()
+    if args.target in ("doctor", "uninstall"):
+        if args.text is not None or args.effort or args.experimental_neon:
+            parser.error("Maintenance commands take no additional arguments.")
+        return doctor() if args.target == "doctor" else install.uninstall()
+
+    names = select(args.target, args.experimental_neon)
+    if args.text is None and sys.stdin.isatty():
+        print("Enter the prompt and press Ctrl-D on a new line.", file=sys.stderr)
+    prompt = args.text if args.text is not None else sys.stdin.buffer.read().decode("utf-8")
+    p.require(prompt.strip(), "Provide a nonempty prompt on stdin.")
+    if (ROOT / "manifest.json").exists():
+        manifest = install.load_manifest()
+        install.verify(manifest)
+        tools = manifest["tools"]
+    else:
+        tools = p.discover()
+    for name in names:
+        p.validate_request(name, args.effort, prompt)
+        key = TARGETS[name]
+        p.checked(key, tools.get(key))
+    if "neon" in names:
+        print("Experimental Neon: tool descriptions and session artifacts may remain.", file=sys.stderr)
+    if any(TARGETS[n] == "claude" for n in names):
+        print("Claude plan usage applies. Extra usage may cost money if enabled. "
+              "Remaining Claude quota cannot be checked here.", file=sys.stderr)
+
+    def prepare(name, cwd):
+        return p.preflight(name, tools[TARGETS[name]], args.effort, cwd)
+
+    completed = []
+    try:
+        for name, answer in dispatch(names, prompt, prepare):
+            model = p.MODELS[name]
+            if len(names) > 1:
+                print(f"--- {model} ---")
+            else:
+                print(model, file=sys.stderr)
+            print(answer, end="" if answer.endswith("\n") else "\n", flush=True)
+            completed.append(name)
+    finally:
+        if 0 < len(completed) < len(names):
+            print("Partial results. Completed: " + ", ".join(completed), file=sys.stderr)
+
+
+def interrupted(signum, frame):
+    raise TimeoutError()
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGALRM, interrupted)
+    signal.signal(signal.SIGTERM, interrupted)
+    signal.alarm(600)
+    try:
+        main()
+    except RuntimeError as exc:
+        sys.exit(f"Clean Run stopped: {exc}")
+    except (TimeoutError, subprocess.TimeoutExpired, KeyboardInterrupt):
+        sys.exit("Clean Run stopped: timeout or interruption.")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
+        sys.exit(f"Clean Run stopped: {type(exc).__name__}. Check permissions, installation and provider versions.")
